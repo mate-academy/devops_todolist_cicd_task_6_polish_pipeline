@@ -7,14 +7,34 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Matrix artifact to use for the Docker build
+        required: true
+        type: choice
+        options: ['ubuntu-3.8', 'ubuntu-3.9', 'windows-3.8', 'windows-3.9']
+      message:
+        description: 'Message to include in the deployment'
+        required: false
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  PythonVersion: 3.8
-  DockerImageName: todoapp
+  DockerImageName: ${{ secrets.DOCKERHUB_USERNAME }}/todoapp
 
 jobs:
   python-ci:
-    runs-on: ubuntu-latest
+    name: Python CI
+    strategy:
+      matrix:
+        PythonVersion: ['3.8', '3.9']
+        OsType: [ubuntu, windows]
+
+    runs-on: ${{ matrix.OsType == 'ubuntu' && 'ubuntu-22.04' || 'windows-latest' }}
     defaults:
       run:
         working-directory: ./src
@@ -22,10 +42,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PythonVersion }}
+      - name: Set up Python ${{ matrix.PythonVersion }}
         uses: actions/setup-python@v4
         with:
-          python-version: ${{ env.PythonVersion }}
+          python-version: ${{ matrix.PythonVersion }}
 
       - name: Install dependencies
         run: |
@@ -53,18 +73,18 @@ jobs:
       - name: Upload python artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: python-artifacts
-          path: .
+          name: ${{ matrix.OsType }}-${{ matrix.PythonVersion }}
+          path: ./src
 
       - name: Upload helm artifacts
-        if: github.ref_name == 'main'
+        if: github.ref_name == 'main' && matrix.OsType == 'ubuntu' && matrix.PythonVersion == '3.8'
         uses: actions/upload-artifact@v4
         with:
           name: helm-artifacts
           path: ${{ github.workspace }}/helm-charts
 
       - name: Upload kind cluster artifact
-        if: github.ref_name == 'main'
+        if: github.ref_name == 'main' && matrix.OsType == 'ubuntu' && matrix.PythonVersion == '3.8'
         uses: actions/upload-artifact@v4
         with:
           name: kind-cluster
@@ -72,16 +92,24 @@ jobs:
 
   docker-ci:
     name: Build and Push Image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     if: ${{ github.ref_name == 'main' }}
     needs: python-ci
+    outputs:
+      image-repository: ${{ steps.set-image-repository.outputs.repository }}
     steps:
+
+    - name: Expose configured Docker image repository
+      id: set-image-repository
+      run: echo "repository=${DOCKER_IMAGE_REPOSITORY}" >> "$GITHUB_OUTPUT"
+      env:
+        DOCKER_IMAGE_REPOSITORY: ${{ env.DockerImageName }}
 
     - uses: actions/download-artifact@v4
       name: Download python artifacts
       with:
-        name: python-artifacts
-        path: .
+        name: ${{ inputs.artifact || 'ubuntu-3.8' }}
+        path: ./src
 
     - name: Login to Docker Hub
       uses: docker/login-action@v3
@@ -94,10 +122,10 @@ jobs:
       with:
         push: true
         context: ./src
-        tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DockerImageName }}:${{ github.sha }}
+        tags: ${{ env.DockerImageName }}:${{ github.sha }}
 
   helm-ci:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     needs: python-ci
     if: github.ref_name == 'main'
     name: Helm CI
@@ -134,14 +162,16 @@ jobs:
     with:
       environment: development
       version: ${{ github.sha }}
+      image-repository: ${{ needs.docker-ci.outputs.image-repository }}
 
   deploy-helm-stg:
     name: Deploy helm to Staging
     uses: ./.github/workflows/reusable-deployment.yml
-    needs: [deploy-helm-dev]
+    needs: [deploy-helm-dev, docker-ci]
     secrets: inherit
     with:
       environment: staging
       version: ${{ github.sha }}
+      image-repository: ${{ needs.docker-ci.outputs.image-repository }}
       helm-values-path: ./todoapp/values/stg.yaml
       helm-release-name: todoapp-staging
