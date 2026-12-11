@@ -4,127 +4,169 @@ run-name: ${{ github.actor }} - ${{ github.ref_name}} -${{ github.sha }}
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "develop"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Select artifact
+        required: true
+        type: choice
+        default: ubuntu-3.8
+        options:
+          - ubuntu-3.8
+          - ubuntu-3.9
+          - windows-3.8
+          - windows-3.9
+
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: true
 
 env:
-  PythonVersion: 3.8
-  DockerImageName: todoapp
+  DockerImageName: khrystyna079/todoapp
 
 jobs:
-  python-ci:
-    runs-on: ubuntu-latest
+  python-tests:
+    name: Python tests (${{matrix.os}}-${{matrix.python-version}})
+    runs-on: ${{matrix.runner}}
+    strategy:
+      matrix:
+        os: [ubuntu, windows]
+        python-version: ["3.8", "3.9"]
+        include:
+          - os: ubuntu
+            runner: ubuntu-24.04
+          - os: windows
+            runner: windows-latest
     defaults:
       run:
         working-directory: ./src
     steps:
-      - name: Checkout
+      - name: checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PythonVersion }}
-        uses: actions/setup-python@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PythonVersion }}
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install coverage flake8
-          pip install -r requirements.txt
+              python -m pip install --upgrade pip
+              pip install coverage flake8
+              pip install -r requirements.txt
 
-      - name: Run tests
+      - name: Run tests with coverage
         run: |
-          python manage.py test
-
-      - name: Generate Report
-        run: |
-          coverage run --source='.' manage.py test
-          coverage report
+              coverage run --source=. manage.py test
+              coverage report
 
       - name: Linting
         run: |
-          flake8 . --show-source --statistics --exit-zero
+              flake8 . --show-source --statistics --exit-zero
 
       - name: Check Complexity
         run: |
-          flake8 . --exit-zero --max-complexity=6
+               flake8 . --exit-zero --max-complexity=6
 
-      - name: Upload python artifacts
+      - name: Prepare source artifact
+        working-directory: .
+        run: git archive --format=tar --output=source.tar HEAD src
+
+      - name: Upload Python artifact
         uses: actions/upload-artifact@v4
         with:
-          name: python-artifacts
-          path: .
+         name: ${{ matrix.os }}-${{ matrix.python-version }}
+         path: source.tar
 
-      - name: Upload helm artifacts
-        if: github.ref_name == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: helm-artifacts
-          path: ${{ github.workspace }}/helm-charts
-
-      - name: Upload kind cluster artifact
-        if: github.ref_name == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: kind-cluster
-          path: ${{ github.workspace }}/cluster.yml
+  python-ci:
+    name: Python CI
+    runs-on: ubuntu-latest
+    needs: python-tests
+    if: ${{ always() }}
+    steps:
+      - name: Checkout matrix
+        run: |
+          test "${{ needs.python-tests.result }}" = "success"
 
   docker-ci:
     name: Build and Push Image
     runs-on: ubuntu-latest
-    if: ${{ github.ref_name == 'main' }}
+    environment: development
     needs: python-ci
+    if: ${{ github.event_name != 'pull_request' }}
+
     steps:
+      - name: Download selected Python artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact || 'ubuntu-3.8' }}
+          path: .
 
-    - uses: actions/download-artifact@v4
-      name: Download python artifacts
-      with:
-        name: python-artifacts
-        path: .
+      - name: Extract Python artifact
+        run: tar -xf source.tar
 
-    - name: Login to Docker Hub
-      uses: docker/login-action@v3
-      with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-    - name: Build and push
-      uses: docker/build-push-action@v5
-      with:
-        push: true
-        context: ./src
-        tags: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DockerImageName }}:${{ github.sha }}
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          push: true
+          context: ./src
+          tags: ${{ env.DockerImageName }}:${{ github.sha }}
 
   helm-ci:
     runs-on: ubuntu-latest
     needs: python-ci
-    if: github.ref_name == 'main'
     name: Helm CI
+
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    - uses: actions/download-artifact@v4
-      with:
-        name: helm-artifacts
-        path: .
+      - name: Set Up Helm
+        uses: azure/setup-helm@v4.2.0
+        with:
+          version: v3.18.4
 
-    - name: Set Up Helm
-      uses: azure/setup-helm@v4.2.0
+      - name: Lint Helm
+        run: helm lint ./helm-charts/todoapp/
 
-    - name: Lint helm
-      run: helm lint ./todoapp/
+      - name: Template Helm
+        run: |
+          helm template todoapp ./helm-charts/todoapp/ \
+            -f ./helm-charts/todoapp/values.yaml > /dev/null
 
-    - name: Template Helm
-      run: helm template todoapp ./todoapp/ -f ./todoapp/values.yaml
+      - name: Package Helm
+        run: helm package ./helm-charts/todoapp/
 
-    - name: Package Helm
-      run: helm package ./todoapp
+      - name: Upload Helm package
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-package
+          path: ./*.tgz
+          if-no-files-found: error
 
-    - name: Upload Helm Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: helm-package
-        path: ./*.tgz
+      - name: Upload helm artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-artifacts
+          path: ./helm-charts
+          if-no-files-found: error
+
+      - name: Upload kind cluster artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kind-cluster
+          path: ./cluster.yml
+          if-no-files-found: error
+
 
   deploy-helm-dev:
     name: Deploy helm to Development
