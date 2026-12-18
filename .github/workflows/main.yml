@@ -9,7 +9,7 @@ on:
         description: "Artifact Deploy To"
         required: true
         type: choice
-        options: ['windows-latest-3.8', 'ubuntu-latest-3.8', 'windows-latest-3.9', 'ubuntu-latest-3.9']
+        options: ['windows-latest-3.11', 'ubuntu-latest-3.11', 'windows-latest-3.12', 'ubuntu-latest-3.12']
   push:
     branches: ["main"]
   pull_request:
@@ -25,7 +25,7 @@ jobs:
   python-ci:
     strategy:
       matrix:
-        PythonVersion: [3.8, 3.9]
+        PythonVersion: [3.11, 3.12]
         OS: [ubuntu-latest, windows-latest]
 
     name: Python CI
