@@ -3,18 +3,33 @@ name: python-deployment
 run-name: ${{ github.actor }} - ${{ github.ref_name}} -${{ github.sha }}
 
 on:
+  workflow_dispatch:
+    inputs:
+      artifact_to_deploy:
+        description: "Artifact Deploy To"
+        required: true
+        type: choice
+        options: ['windows-latest-3.8', 'ubuntu-latest-3.8', 'windows-latest-3.9', 'ubuntu-latest-3.9']
   push:
     branches: ["main"]
   pull_request:
     branches: ["main"]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 env:
   PythonVersion: 3.11
   DockerImageName: todoapp
-
 jobs:
   python-ci:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        PythonVersion: [3.8, 3.9]
+        OS: [ubuntu-latest, windows-latest]
+
+    name: Python CI
+    runs-on: ${{ matrix.OS }}
     defaults:
       run:
         working-directory: ./src
@@ -22,10 +37,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PythonVersion }}
+      - name: Set up Python ${{ matrix.PythonVersion }}
         uses: actions/setup-python@v4
         with:
-          python-version: ${{ env.PythonVersion }}
+          python-version: ${{ matrix.PythonVersion }}
 
       - name: Install dependencies
         run: |
@@ -53,7 +68,7 @@ jobs:
       - name: Upload python artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: python-artifacts
+          name: ${{ matrix.OS }}-${{ matrix.PythonVersion }}
           path: .
 
       - name: Upload helm artifacts
