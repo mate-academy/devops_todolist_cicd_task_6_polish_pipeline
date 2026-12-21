@@ -10,15 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       artifact:
-        description: "Choose Python test matrix combination"
+        description: "Choose Helm artifact to deploy"
         required: true
         type: choice
-        default: ubuntu-3.8
+        default: helm-package
         options:
-          - ubuntu-3.8
-          - ubuntu-3.9
-          - windows-3.8
-          - windows-3.9
+          - helm-package
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -31,7 +28,6 @@ jobs:
   python-ci-matrix:
     name: Python tests (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.artifact == matrix.artifact }}
     strategy:
       fail-fast: false
       matrix:
@@ -165,6 +161,7 @@ jobs:
     with:
       environment: development
       version: ${{ github.sha }}
+      artifact-name: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact || 'helm-package' }}
 
   deploy-helm-stg:
     name: Deploy Helm to Staging
@@ -175,5 +172,6 @@ jobs:
     with:
       environment: staging
       version: ${{ github.sha }}
+      artifact-name: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact || 'helm-package' }}
       helm-values-path: ./todoapp/values/stg.yaml
       helm-release-name: todoapp-staging

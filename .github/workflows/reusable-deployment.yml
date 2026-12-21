@@ -11,6 +11,9 @@ on:
       version:
         required: true
         type: string
+      artifact-name:
+        required: true
+        type: string
       helm-values-path:
         type: string
         default: './todoapp/values.yaml'
@@ -26,7 +29,7 @@ jobs:
       steps:
       - uses: actions/download-artifact@v4
         with:
-          name: helm-package
+          name: ${{ inputs.artifact-name }}
           path: .
 
       - uses: actions/download-artifact@v4
