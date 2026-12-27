@@ -10,12 +10,15 @@ on:
   workflow_dispatch:
     inputs:
       artifact:
-        description: "Choose Helm artifact to deploy"
+        description: "Choose Python artifact to deploy"
         required: true
         type: choice
-        default: helm-package
+        default: ubuntu-3.8
         options:
-          - helm-package
+          - ubuntu-3.8
+          - ubuntu-3.9
+          - windows-3.8
+          - windows-3.9
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -32,10 +35,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             artifact: ubuntu-3.8
             python-version: "3.8"
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             artifact: ubuntu-3.9
             python-version: "3.9"
           - os: windows-latest
@@ -161,7 +164,7 @@ jobs:
     with:
       environment: development
       version: ${{ github.sha }}
-      artifact-name: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact || 'helm-package' }}
+      artifact-name: ${{ github.event_name == 'workflow_dispatch' && format('python-artifacts-{0}', inputs.artifact) || 'helm-package' }}
 
   deploy-helm-stg:
     name: Deploy Helm to Staging
@@ -172,6 +175,6 @@ jobs:
     with:
       environment: staging
       version: ${{ github.sha }}
-      artifact-name: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact || 'helm-package' }}
+      artifact-name: ${{ github.event_name == 'workflow_dispatch' && format('python-artifacts-{0}', inputs.artifact) || 'helm-package' }}
       helm-values-path: ./todoapp/values/stg.yaml
       helm-release-name: todoapp-staging
