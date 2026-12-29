@@ -1,4 +1,5 @@
 name: helm-upgrade
+
 run-name: ${{ github.actor }} - ${{ github.ref_name }}
 
 on:
@@ -8,42 +9,76 @@ on:
         required: true
         description: 'Environment to deploy to'
         type: string
+
       version:
         required: true
         type: string
+
       helm-values-path:
         type: string
         default: './todoapp/values.yaml'
+
       helm-release-name:
         default: todoapp
         type: string
-jobs:
-    deploy-helm:
-      name: ${{ inputs.environment }}
-      runs-on: ubuntu-latest
-      environment: ${{ inputs.environment }}
 
-      steps:
-      - uses: actions/download-artifact@v4
+jobs:
+  deploy-helm:
+    name: ${{ inputs.environment }}
+    runs-on: ubuntu-22.04
+    environment: ${{ inputs.environment }}
+
+    env:
+      MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
+      MYSQL_USER: ${{ secrets.MYSQL_USER }}
+      MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+      SECRET_KEY: ${{ secrets.SECRET_KEY }}
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DB_HOST: ${{ secrets.DB_HOST }}
+      IMAGE_NAME: aniapavliuk9/todolist
+      IMAGE_TAG: ${{ inputs.version }}
+      HELM_RELEASE: ${{ inputs.helm-release-name }}
+      HELM_VALUES: ${{ inputs.helm-values-path }}
+
+    steps:
+      - name: Download Helm package
+        uses: actions/download-artifact@v4
         with:
           name: helm-package
           path: .
 
-      - uses: actions/download-artifact@v4
+      - name: Download Helm artifacts
+        uses: actions/download-artifact@v4
         with:
           name: helm-artifacts
           path: .
 
-      - uses: actions/download-artifact@v4
+      - name: Download kind configuration
+        uses: actions/download-artifact@v4
         with:
           name: kind-cluster
           path: .
 
       - name: Set Up Helm
         uses: azure/setup-helm@v4.2.0
+        with:
+          version: 'v3.17.3'
 
       - name: Set up Kubectl
         uses: azure/setup-kubectl@v4
+
+      - name: Validate environment secrets
+        run: |
+          for key in MYSQL_ROOT_PASSWORD MYSQL_USER MYSQL_PASSWORD SECRET_KEY DB_NAME DB_USER DB_PASSWORD DB_HOST; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Missing secret: $key"
+              exit 1
+            fi
+          done
+
+          echo "All required secrets are available"
 
       - name: Create k8s Kind Cluster
         uses: helm/kind-action@v1
@@ -52,29 +87,38 @@ jobs:
 
       - name: Dry Run Helm
         run: |
-          helm install --dry-run ${{ inputs.helm-release-name }} ./todoapp-*.tgz  \
-          -f ${{ inputs.helm-values-path }} \
-          --set mysql.secrets.MYSQL_ROOT_PASSWORD="${{ secrets.MYSQL_ROOT_PASSWORD }}" \
-          --set mysql.secrets.MYSQL_USER="${{ secrets.MYSQL_USER }}" \
-          --set mysql.secrets.MYSQL_PASSWORD="${{ secrets.MYSQL_PASSWORD }}" \
-          --set todoapp.secrets.SECRET_KEY="${{ secrets.APP_SECRET_KEY }}" \
-          --set todoapp.secrets.DB_NAME="${{ secrets.APP_DB_NAME }}" \
-          --set todoapp.secrets.DB_USER="${{ secrets.MYSQL_USER }}" \
-          --set todoapp.secrets.DB_PASSWORD="${{ secrets.MYSQL_PASSWORD }}" \
-          --set todoapp.secrets.DB_HOST="${{ secrets.APP_DB_HOST }}" \
-          --set todoapp.image.tag=${{ github.sha }}
+          helm install "$HELM_RELEASE" ./todoapp-*.tgz \
+            --dry-run --hide-secret \
+            -f "$HELM_VALUES" \
+            --set-string mysql.secrets.MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
+            --set-string mysql.secrets.MYSQL_USER="$MYSQL_USER" \
+            --set-string mysql.secrets.MYSQL_PASSWORD="$MYSQL_PASSWORD" \
+            --set-string todoapp.secrets.SECRET_KEY="$SECRET_KEY" \
+            --set-string todoapp.secrets.DB_NAME="$DB_NAME" \
+            --set-string todoapp.secrets.DB_USER="$DB_USER" \
+            --set-string todoapp.secrets.DB_PASSWORD="$DB_PASSWORD" \
+            --set-string todoapp.secrets.DB_HOST="$DB_HOST" \
+            --set-string todoapp.image.repository="$IMAGE_NAME" \
+            --set-string todoapp.image.tag="$IMAGE_TAG"
 
-      - name: Deploy helm to Development
+      - name: Deploy Helm to ${{ inputs.environment }}
         run: |
-          helm upgrade --install --wait --timeout 180s --debug ${{ inputs.helm-release-name }} ./todoapp-*.tgz \
-          -f ${{ inputs.helm-values-path }} \
-          --set mysql.secrets.MYSQL_ROOT_PASSWORD="${{ secrets.MYSQL_ROOT_PASSWORD }}" \
-          --set mysql.secrets.MYSQL_USER="${{ secrets.MYSQL_USER }}" \
-          --set mysql.secrets.MYSQL_PASSWORD="${{ secrets.MYSQL_PASSWORD }}" \
-          --set todoapp.secrets.SECRET_KEY="${{ secrets.APP_SECRET_KEY }}" \
-          --set todoapp.secrets.DB_NAME="${{ secrets.APP_DB_NAME }}" \
-          --set todoapp.secrets.DB_USER="${{ secrets.MYSQL_USER }}" \
-          --set todoapp.secrets.DB_PASSWORD="${{ secrets.MYSQL_PASSWORD }}" \
-          --set todoapp.secrets.DB_HOST="${{ secrets.APP_DB_HOST }}" \
-          --set todoapp.image.tag=${{ github.sha }}
+          helm upgrade --install "$HELM_RELEASE" ./todoapp-*.tgz \
+            --atomic --timeout 5m \
+            -f "$HELM_VALUES" \
+            --set-string mysql.secrets.MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
+            --set-string mysql.secrets.MYSQL_USER="$MYSQL_USER" \
+            --set-string mysql.secrets.MYSQL_PASSWORD="$MYSQL_PASSWORD" \
+            --set-string todoapp.secrets.SECRET_KEY="$SECRET_KEY" \
+            --set-string todoapp.secrets.DB_NAME="$DB_NAME" \
+            --set-string todoapp.secrets.DB_USER="$DB_USER" \
+            --set-string todoapp.secrets.DB_PASSWORD="$DB_PASSWORD" \
+            --set-string todoapp.secrets.DB_HOST="$DB_HOST" \
+            --set-string todoapp.image.repository="$IMAGE_NAME" \
+            --set-string todoapp.image.tag="$IMAGE_TAG"
 
+      - name: Check deployment status
+        run: |
+          helm status "$HELM_RELEASE"
+          kubectl get pods -A
+          kubectl get services -A
